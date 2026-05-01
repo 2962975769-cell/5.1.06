@@ -1,0 +1,36 @@
+{
+  "node": {
+    "name": "",
+    "description": "记忆网络节点"
+  },
+  "sync": {
+    "directories": [],
+    "auto_index": true,
+    "scan_interval": 3600
+  },
+  "network": {
+    "discovery_port": 5555,
+    "comm_port": 5556,
+    "heartbeat_interval": 5
+  },
+  "permissions": {
+    "allow_preview": true,
+    "require_permission_for_download": true,
+    "trusted_nodes": []
+  },
+  "storage": {
+    "thumbnail_cache_dir": "cache/thumbnails",
+    "synthesis_temp_dir": "cache/synthesis",
+    "max_cache_size": 1024
+  },
+  "logging": {
+    "level": "INFO",
+    "file": "memory_network.log",
+    "max_size_mb": 10,
+    "backup_count": 5
+  },
+  "ui": {
+    "theme": "light",
+    "language": "zh-CN"
+  }
+}
