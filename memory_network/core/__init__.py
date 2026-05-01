@@ -43,6 +43,17 @@ from .ui_resources import (
     TreeviewColumnConfig,
 )
 
+from .optimizations import (
+    LRUCache,
+    ImageLRUCache,
+    FilenameSanitizer,
+    EventBus,
+    EventType,
+    Event,
+    BatchInserter,
+    global_event_bus,
+)
+
 __all__ = [
     'IDiscoveryService',
     'ICommunicationService',
@@ -72,4 +83,12 @@ __all__ = [
     'LayoutConfig',
     'PreviewConfig',
     'TreeviewColumnConfig',
+    'LRUCache',
+    'ImageLRUCache',
+    'FilenameSanitizer',
+    'EventBus',
+    'EventType',
+    'Event',
+    'BatchInserter',
+    'global_event_bus',
 ]

@@ -3,7 +3,9 @@
 Refactored GUI Interface Module
 
 使用依赖注入、异步执行器、数据模型和UI资源常量
-Uses dependency injection, async executor, data models, and UI resource constants
+优化：LRU缓存、文件名清理、分批插入、事件驱动
+Uses dependency injection, async executor, data models, UI resources
+Optimizations: LRU Cache, Filename Sanitization, Batch Insert, Event-driven
 """
 
 import io
@@ -37,6 +39,12 @@ from .core import (
     PermissionLevel,
     FileMetadataModel,
     ui_resources,
+    ImageLRUCache,
+    FilenameSanitizer,
+    BatchInserter,
+    EventBus,
+    EventType,
+    Event,
 )
 from .indexer import indexer
 from .utils import logger
@@ -60,11 +68,22 @@ class GUIState:
     """
     GUI状态管理
     GUI State Management
+
+    优化：使用ImageLRUCache替代简单Dict，防止内存泄漏
+    Optimization: Uses ImageLRUCache instead of simple Dict to prevent memory leaks
     """
     search_results: List[SearchResultModel] = field(default_factory=list)
     synthesis_list: List[Tuple[str, SearchResultModel]] = field(default_factory=list)
-    preview_cache: Dict[str, bytes] = field(default_factory=dict)
+    preview_cache: ImageLRUCache = field(default_factory=lambda: ImageLRUCache(
+        max_entries=50,
+        max_size_bytes=50 * 1024 * 1024
+    ))
     selected_result_ids: List[str] = field(default_factory=list)
+
+    _node_list_hash: int = field(default=0)
+    _stats_hash: int = field(default=0)
+    _sync_dirs_hash: int = field(default=0)
+    _permission_requests_hash: int = field(default=0)
 
 
 class MemoryNetworkGUIRefactored:
@@ -490,18 +509,47 @@ class MemoryNetworkGUIRefactored:
         self.root.after(ui_resources.WINDOW.update_interval_ms, self._start_update_timer)
 
     def _update_ui(self):
-        """更新UI状态"""
+        """
+        更新UI状态 - 智能哈希检查
+        
+        优化：
+        - 仅在数据模型实际变更时触发UI刷新
+        - 消除无效的CPU占用
+        - 使用哈希值比较检测变化
+        """
         try:
-            self._update_node_list()
-            self._update_stats()
-            self._update_sync_list()
-            self._update_permission_requests()
+            self._update_node_list_smart()
+            self._update_stats_smart()
+            self._update_sync_list_smart()
+            self._update_permission_requests_smart()
         except Exception as e:
             logger.debug(f"UI更新错误: {e}")
 
     def _update_status(self, message: str):
         """更新状态栏"""
         self.status_label.config(text=message)
+
+    def _calculate_node_list_hash(self) -> int:
+        """计算节点列表的哈希值"""
+        online_nodes = self.services.discovery.get_online_nodes()
+        if not online_nodes:
+            return 0
+        
+        node_strs = sorted([
+            f"{n.node_id}:{n.node_name}:{n.ip}:{n.is_online}" 
+            for n in online_nodes
+        ])
+        return hash(tuple(node_strs))
+
+    def _update_node_list_smart(self):
+        """智能更新节点列表 - 仅在变化时更新"""
+        current_hash = self._calculate_node_list_hash()
+        
+        if current_hash == self.state._node_list_hash:
+            return
+        
+        self.state._node_list_hash = current_hash
+        self._update_node_list()
 
     def _update_node_list(self):
         """更新节点列表"""
@@ -520,12 +568,47 @@ class MemoryNetworkGUIRefactored:
             text=ui_resources.Strings.STATUS_ONLINE_NODES.format(count=len(online_nodes))
         )
 
+    def _calculate_stats_hash(self) -> int:
+        """计算统计信息的哈希值"""
+        stats = self.services.indexer.get_statistics()
+        return hash((
+            stats['total_files'],
+            stats['total_images'],
+            stats['total_documents'],
+            stats['total_size_bytes']
+        ))
+
+    def _update_stats_smart(self):
+        """智能更新统计信息"""
+        current_hash = self._calculate_stats_hash()
+        
+        if current_hash == self.state._stats_hash:
+            return
+        
+        self.state._stats_hash = current_hash
+        self._update_stats()
+
     def _update_stats(self):
         """更新统计信息"""
         stats = self.services.indexer.get_statistics()
         self.stats_label.config(
             text=f"文件: {stats['total_files']} | 图片: {stats['total_images']} | 文档: {stats['total_documents']} | 大小: {stats['total_size_mb']} MB"
         )
+
+    def _calculate_sync_dirs_hash(self) -> int:
+        """计算同步目录的哈希值"""
+        sync_dirs = config.get_sync_directories()
+        return hash(tuple(sorted(sync_dirs)))
+
+    def _update_sync_list_smart(self):
+        """智能更新同步目录列表"""
+        current_hash = self._calculate_sync_dirs_hash()
+        
+        if current_hash == self.state._sync_dirs_hash:
+            return
+        
+        self.state._sync_dirs_hash = current_hash
+        self._update_sync_list()
 
     def _update_sync_list(self):
         """更新同步目录列表"""
@@ -536,6 +619,28 @@ class MemoryNetworkGUIRefactored:
             self.sync_listbox.delete(0, tk.END)
             for d in sync_dirs:
                 self.sync_listbox.insert(tk.END, d)
+
+    def _calculate_permission_requests_hash(self) -> int:
+        """计算权限请求列表的哈希值"""
+        requests = self.services.permission.get_pending_requests()
+        if not requests:
+            return 0
+        
+        request_strs = sorted([
+            f"{r.request_id}:{r.requester_node_id}:{r.status}"
+            for r in requests
+        ])
+        return hash(tuple(request_strs))
+
+    def _update_permission_requests_smart(self):
+        """智能更新权限请求列表"""
+        current_hash = self._calculate_permission_requests_hash()
+        
+        if current_hash == self.state._permission_requests_hash:
+            return
+        
+        self.state._permission_requests_hash = current_hash
+        self._update_permission_requests()
 
     def _update_permission_requests(self):
         """更新权限请求列表"""
@@ -620,13 +725,25 @@ class MemoryNetworkGUIRefactored:
         )
 
     def _display_search_results(self, results: List[SearchResultModel], query: str):
-        """显示搜索结果"""
+        """
+        显示搜索结果 - 分批插入策略
+        
+        优化：
+        - 使用BatchInserter将大批量插入拆解为微任务
+        - 避免界面因长时间阻塞而失去响应
+        - 每批插入50条，间隔10ms
+        """
         for item in self.results_tree.get_children():
             self.results_tree.delete(item)
 
         self.state.search_results = results
 
-        for result in results:
+        if not results:
+            self._update_status(ui_resources.Strings.STATUS_SEARCH_COMPLETE.format(count=0))
+            return
+
+        def format_result(result: SearchResultModel) -> Tuple[str, str, str, str, str, str]:
+            """格式化单个搜索结果，返回(iid, file_name, file_type, size_str, node_name, node_ip)"""
             if result.is_image:
                 file_type = ui_resources.Strings.FILE_TYPE_IMAGE
             elif result.is_document:
@@ -637,15 +754,47 @@ class MemoryNetworkGUIRefactored:
             size_mb = result.file_size / (1024 * 1024) if result.file_size > 0 else 0
             size_str = f"{size_mb:.2f} MB" if size_mb > 1 else f"{result.file_size / 1024:.2f} KB"
 
-            self.results_tree.insert('', tk.END, values=(
-                result.file_name,
-                file_type,
-                size_str,
-                result.node_name,
-                result.node_ip
-            ), iid=f"{result.node_id}:{result.file_hash}")
+            iid = f"{result.node_id}:{result.file_hash}"
+            return (iid, result.file_name, file_type, size_str, result.node_name, result.node_ip)
 
-        self._update_status(ui_resources.Strings.STATUS_SEARCH_COMPLETE.format(count=len(results)))
+        formatted_items = [format_result(r) for r in results]
+
+        def insert_single_item(item: Tuple[str, str, str, str, str, str]):
+            """插入单个项目到Treeview"""
+            iid, file_name, file_type, size_str, node_name, node_ip = item
+            try:
+                self.results_tree.insert('', tk.END, values=(
+                    file_name,
+                    file_type,
+                    size_str,
+                    node_name,
+                    node_ip
+                ), iid=iid)
+            except Exception as e:
+                logger.debug(f"插入搜索结果失败: {e}")
+
+        def on_insert_complete():
+            """插入完成回调"""
+            self._update_status(ui_resources.Strings.STATUS_SEARCH_COMPLETE.format(count=len(results)))
+
+        batch_size = BatchInserter.DEFAULT_BATCH_SIZE
+        delay_ms = BatchInserter.DEFAULT_DELAY_MS
+
+        if len(results) <= batch_size:
+            for item in formatted_items:
+                insert_single_item(item)
+            on_insert_complete()
+        else:
+            inserter = BatchInserter(
+                root=self.root,
+                batch_size=batch_size,
+                delay_ms=delay_ms
+            )
+            inserter.insert_batch(
+                items=formatted_items,
+                insert_callback=insert_single_item,
+                complete_callback=on_insert_complete
+            )
 
     def _on_result_selected(self, event):
         """搜索结果选中事件"""
@@ -684,11 +833,19 @@ class MemoryNetworkGUIRefactored:
             self._load_preview(result)
 
     def _load_preview(self, result: SearchResultModel):
-        """加载预览 - 使用异步执行器"""
+        """
+        加载预览 - 使用LRU缓存，防止内存泄漏
+        
+        优化：
+        - 使用ImageLRUCache替代简单Dict
+        - 缓存命中时直接显示，避免重复请求
+        - 限制最大缓存大小和单图像素数
+        """
         cache_key = f"{result.node_id}:{result.file_hash}"
 
-        if cache_key in self.state.preview_cache:
-            self._display_preview_image(self.state.preview_cache[cache_key])
+        cached_data = self.state.preview_cache.get(cache_key)
+        if cached_data is not None:
+            self._display_preview_image(cached_data)
             return
 
         def preview_task() -> Optional[bytes]:
@@ -696,8 +853,39 @@ class MemoryNetworkGUIRefactored:
 
         def on_preview_complete(data: Optional[bytes]):
             if data:
-                self.state.preview_cache[cache_key] = data
-                self._display_preview_image(data)
+                try:
+                    if PIL_AVAILABLE:
+                        image = Image.open(io.BytesIO(data))
+                        orig_width, orig_height = image.size
+                        
+                        max_canvas_dim = max(
+                            ui_resources.PREVIEW.canvas_width,
+                            ui_resources.PREVIEW.canvas_height
+                        )
+                        max_pixels = max_canvas_dim * max_canvas_dim * 4
+                        
+                        if orig_width * orig_height > max_pixels:
+                            image.thumbnail(
+                                (max_canvas_dim, max_canvas_dim),
+                                Image.Resampling.LANCZOS
+                            )
+                            buf = io.BytesIO()
+                            image.save(buf, format='JPEG', quality=85, optimize=True)
+                            data = buf.getvalue()
+                        
+                        self.state.preview_cache.put_with_pixels(
+                            cache_key,
+                            data,
+                            image.width,
+                            image.height
+                        )
+                    else:
+                        self.state.preview_cache.put(cache_key, data)
+                    
+                    self._display_preview_image(data)
+                except Exception as e:
+                    logger.error(f"缓存预览图片失败: {e}")
+                    self._clear_preview()
             else:
                 self._clear_preview()
 
@@ -707,21 +895,35 @@ class MemoryNetworkGUIRefactored:
         )
 
     def _display_preview_image(self, data: bytes):
-        """显示预览图片"""
+        """
+        显示预览图片 - 严格限制尺寸
+        
+        优化：
+        - 限制显示尺寸，防止超大图片占用过多内存
+        - 使用thumbnail而非resize保持比例
+        """
         if not PIL_AVAILABLE:
             return
 
         try:
             image = Image.open(io.BytesIO(data))
-            image.thumbnail((ui_resources.PREVIEW.canvas_width, ui_resources.PREVIEW.canvas_height), Image.Resampling.LANCZOS)
+            
+            max_width = ui_resources.PREVIEW.canvas_width
+            max_height = ui_resources.PREVIEW.canvas_height
+            
+            image.thumbnail((max_width, max_height), Image.Resampling.LANCZOS)
 
             self._preview_photo = ImageTk.PhotoImage(image)
             self.preview_canvas.delete("all")
+            
             canvas_width = self.preview_canvas.winfo_width()
             canvas_height = self.preview_canvas.winfo_height()
 
-            x = (canvas_width - image.width) // 2 if canvas_width > image.width else 0
-            y = (canvas_height - image.height) // 2 if canvas_height > image.height else 0
+            display_width = canvas_width if canvas_width > 1 else max_width
+            display_height = canvas_height if canvas_height > 1 else max_height
+
+            x = (display_width - image.width) // 2 if display_width > image.width else 0
+            y = (display_height - image.height) // 2 if display_height > image.height else 0
 
             self.preview_canvas.create_image(x, y, anchor=tk.NW, image=self._preview_photo)
         except Exception as e:
@@ -781,7 +983,14 @@ class MemoryNetworkGUIRefactored:
         self.state.synthesis_list.clear()
 
     def _on_start_synthesis(self):
-        """开始合成 - 使用异步执行器带进度"""
+        """
+        开始合成 - 使用异步执行器带进度
+        
+        优化：
+        - 添加文件名合法性清洗逻辑
+        - 移除或转义操作系统禁止的特殊字符
+        - 确保文件系统操作的健壮性
+        """
         if not self.state.synthesis_list:
             messagebox.showwarning(
                 ui_resources.Strings.MSG_WARNING,
@@ -792,6 +1001,8 @@ class MemoryNetworkGUIRefactored:
         task_name = self.task_name_entry.get().strip()
         if not task_name:
             task_name = f"{ui_resources.DefaultValues.TASK_NAME_PREFIX}_{len(self.state.synthesis_list)}_files"
+        
+        task_name = FilenameSanitizer.sanitize(task_name)
 
         results = [s[1] for s in self.state.synthesis_list]
         query = self.search_entry.get() or "手动选择"
@@ -879,10 +1090,29 @@ class MemoryNetworkGUIRefactored:
             fail_count = 0
 
             for result in selected_results:
-                save_path = os.path.join(save_dir, f"{result.node_name}_{result.file_name}")
-                if self.services.semantic_puzzle.request_file(result, save_path):
-                    success_count += 1
-                else:
+                safe_node_name = FilenameSanitizer.sanitize(result.node_name)
+                safe_file_name = FilenameSanitizer.sanitize(result.file_name)
+                
+                save_name = f"{safe_node_name}_{safe_file_name}"
+                save_name = FilenameSanitizer.sanitize(save_name)
+                
+                save_path = os.path.join(save_dir, save_name)
+                
+                try:
+                    if os.path.exists(save_path):
+                        base, ext = os.path.splitext(safe_file_name)
+                        counter = 1
+                        while os.path.exists(save_path):
+                            new_name = f"{safe_node_name}_{base}_{counter}{ext}"
+                            save_path = os.path.join(save_dir, new_name)
+                            counter += 1
+                    
+                    if self.services.semantic_puzzle.request_file(result, save_path):
+                        success_count += 1
+                    else:
+                        fail_count += 1
+                except Exception as e:
+                    logger.error(f"下载文件失败 {result.file_name}: {e}")
                     fail_count += 1
 
             return success_count, fail_count
