@@ -1,0 +1,18 @@
+# 记忆网络 - 依赖包
+# Memory Network - Dependencies
+
+# 图像处理（用于缩略图生成和预览）
+Pillow>=9.0.0
+
+# GUI（Python标准库包含tkinter，通常无需额外安装）
+# tkinter
+
+# 数据库（Python标准库包含sqlite3）
+# sqlite3
+
+# 可选：更快的JSON处理
+# ujson
+
+# 开发依赖（可选）
+# pytest
+# black
